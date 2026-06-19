@@ -1,7 +1,36 @@
-build/
-bin/
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+ENV/
+.env
+.pytest_cache/
+.mypy_cache/
+
+# --- C++ / Build Artifacts ---
+*.exe
 *.o
 *.obj
-*.exe
 *.out
-compile_commands.json
+*.a
+*.so
+build/
+bin/
+lib/
+
+# --- Windows System Files ---
+# This ignores those annoying ":Zone.Identifier" files seen in your screenshot
+*:Zone.Identifier
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# --- OS Specific ---
+.DS_Store
+*.swp
+
+# --- Miscellaneous ---
+# If you want to keep your "answers" files in the repo, 
+# do NOT add them here. If you want them private, uncomment the next line:
+# *_answers.txt
