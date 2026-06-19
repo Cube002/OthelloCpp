@@ -352,6 +352,158 @@ def cmd_solveoracle(args):
             out.write(f"{pid} VALUE {margin}\n")
 
 
+# ===========================================================================
+# STEP 3 addition: measure-first projection + E_exact (plan §8, §10.3)
+# ===========================================================================
+def _parse_sweep_table(path):
+    """Read a `solver_test --sweep` table. Returns list of per-position dicts.
+    Column order (matches sweep_mode): id empties exact_nodes exact_s exact_nps
+    wld_nodes wld_s margin WLD. The header row (first token == 'id') and any
+    blank/comment lines are skipped."""
+    rows = []
+    with open(path) as f:
+        for line in f:
+            tok = line.split()
+            if len(tok) < 9 or not tok[0].lstrip("-").isdigit():
+                continue  # header / blank / comment
+            rows.append({
+                "id":          int(tok[0]),
+                "empties":     int(tok[1]),
+                "exact_nodes": int(tok[2]),
+                "exact_s":     float(tok[3]),
+                "exact_nps":   float(tok[4]),
+                "wld_nodes":   int(tok[5]),
+                "wld_s":       float(tok[6]),
+                "margin":      int(tok[7]),
+                "wld":         tok[8],
+            })
+    return rows
+
+
+def _aggregate_by_empties(rows):
+    """Per empty count: worst (max) exact time & nodes, representative nps,
+    sample count. Worst-case is the right statistic: the live agent must clear
+    its HARDEST position within the move budget, not its average one."""
+    agg = {}
+    for r in rows:
+        e = r["empties"]
+        a = agg.setdefault(e, {"empties": e, "n": 0, "worst_s": 0.0,
+                               "worst_nodes": 0, "nps": []})
+        a["n"] += 1
+        a["worst_s"] = max(a["worst_s"], r["exact_s"])
+        a["worst_nodes"] = max(a["worst_nodes"], r["exact_nodes"])
+        a["nps"].append(r["exact_nps"])
+    for a in agg.values():
+        a["med_nps"] = float(np.median(a["nps"]))
+    return [agg[e] for e in sorted(agg)]
+
+
+def cmd_project(args):
+    """Measure-first analysis (plan §8 steps 3-5). Consumes a `--sweep` table
+    and emits (a) a worst-case exact-solve-TIME table per empty count, (b)
+    E_exact for the per-move limit, and (c) a full-solve node/time projection.
+
+    E_exact is derived from the worst-case-time column against an effective
+    budget of (limit - safety). The whole table is printed so that, once the
+    real per-move limit is confirmed (plan §1 open-item 1 / R3), E_exact can be
+    re-read directly off it with NO re-run."""
+    rows = _parse_sweep_table(args.infile)
+    if not rows:
+        print("project: no data rows in " + args.infile, file=sys.stderr)
+        return
+    band = _aggregate_by_empties(rows)
+    eff_budget = max(0.0, args.limit - args.safety)
+
+    print("=" * 64)
+    print("MEASURE-FIRST ANALYSIS  (plan \u00a78, \u00a710.3)")
+    print(f"  per-move limit assumed : {args.limit:g} s   "
+          f"(safety margin {args.safety:g} s  ->  effective budget "
+          f"{eff_budget:g} s)")
+    print(f"  cores for full solve   : {args.cores}")
+    print("=" * 64)
+
+    # ---- (a) worst-case exact-solve-time table -----------------------------
+    print("\n[A] worst-case EXACT solve cost per empty count")
+    print(f"  {'empties':>7} {'samples':>7} {'worst_nodes':>13} "
+          f"{'worst_time_s':>13} {'med_nodes/s':>13}  {'<= budget?':>10}")
+    for a in band:
+        ok = "YES" if a["worst_s"] <= eff_budget else "no"
+        print(f"  {a['empties']:>7} {a['n']:>7} {a['worst_nodes']:>13,} "
+              f"{a['worst_s']:>13.4f} {a['med_nps']:>13,.0f}  {ok:>10}")
+
+    # ---- (b) E_exact -------------------------------------------------------
+    cleared = [a["empties"] for a in band if a["worst_s"] <= eff_budget]
+    e_min, e_max = band[0]["empties"], band[-1]["empties"]
+    print("\n[B] E_exact  (deepest empties cleared within the effective budget)")
+    if not cleared:
+        print(f"  E_exact < {e_min}  -- even the shallowest sampled band "
+              f"({e_min} empties) exceeds {eff_budget:g} s.")
+        print("  -> sweep SHALLOWER empties to locate the crossover.")
+    elif max(cleared) == e_max:
+        print(f"  E_exact >= {e_max}  -- the whole sampled band fits in "
+              f"{eff_budget:g} s; crossover not yet bracketed.")
+        print("  -> sweep DEEPER empties to find where worst_time exceeds "
+              "the budget.")
+    else:
+        E = max(cleared)
+        print(f"  E_exact = {E}   (worst-case {E} empties cleared in "
+              f"<= {eff_budget:g} s; {E + 1} empties does not).")
+        print(f"  -> book covers all my-turn positions with empties > {E} "
+              f"(plan \u00a73).")
+    print("  NOTE: a different confirmed limit needs NO re-run -- read E_exact")
+    print("        off table [A] as the largest empties with worst_time_s")
+    print("        <= (new_limit - safety).")
+
+    # ---- (c) full-solve projection -----------------------------------------
+    # Log-linear fit of worst-case node count vs empties: log(nodes) ~ k*e + b.
+    es = np.array([a["empties"] for a in band], dtype=float)
+    lns = np.array([math.log(max(1, a["worst_nodes"])) for a in band])
+    print("\n[C] full-solve projection  (fit log(worst_nodes) ~ k*empties + b)")
+    if len(band) < 2:
+        print("  need >= 2 empty levels to fit a growth curve; skipping.")
+        return
+    k, b = np.polyfit(es, lns, 1)
+    pred = k * es + b
+    ss_res = float(np.sum((lns - pred) ** 2))
+    ss_tot = float(np.sum((lns - lns.mean()) ** 2))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan")
+    per_ply = math.exp(k)
+    # representative deep throughput: median nps over the deepest 2 levels.
+    deep_nps = float(np.median([n for a in band[-2:] for n in a["nps"]]))
+    print(f"  per-ply node growth   : x{per_ply:.2f} per empty   "
+          f"(fit R^2 = {r2:.4f})")
+    print(f"  deep throughput used  : {deep_nps:,.0f} nodes/s "
+          "(median over deepest 2 levels)")
+    if r2 < 0.9:
+        print("  WARNING: weak fit (R^2 < 0.90) -- treat the projection as an "
+              "order-of-magnitude estimate only; add more sweep depth.")
+    for E in args.project_to:
+        proj_nodes = math.exp(k * E + b)
+        t_single = proj_nodes / deep_nps if deep_nps > 0 else float("inf")
+        t_cores = t_single / max(1, args.cores)
+        print(f"  empties={E:>2}: ~{proj_nodes:.2e} nodes  ->  "
+              f"single-thread ~{_fmt_seconds(t_single)}  |  "
+              f"{args.cores}-core ~{_fmt_seconds(t_cores)}")
+    print("  decision hints (plan \u00a78.4): single-thread > ~6 h -> enable "
+          "multicore (technique 8);")
+    print("  still over budget -> improve midgame move ordering, then lower "
+          "the E_exact target.")
+    print("  CAVEAT: ideal core scaling assumed; real speedup < #cores. "
+          "Margins ignore symmetry (technique 5), which only helps.")
+
+
+def _fmt_seconds(s):
+    if s != s or s == float("inf"):
+        return "inf"
+    if s < 90:
+        return f"{s:.1f} s"
+    if s < 5400:
+        return f"{s / 60:.1f} min"
+    if s < 172800:
+        return f"{s / 3600:.1f} h"
+    return f"{s / 86400:.1f} d"
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -392,6 +544,23 @@ def main():
     so = sub.add_parser("solveoracle", help="independent-search EXACT margin oracle")
     so.add_argument("--in", dest="infile", default="solve_positions.txt")
     so.set_defaults(func=cmd_solveoracle)
+
+    pj = sub.add_parser("project",
+                        help="measure-first analysis: worst-case-time table, "
+                             "E_exact, full-solve projection")
+    pj.add_argument("--in", dest="infile", default="sweep_measure.txt",
+                    help="a `solver_test --sweep` output table")
+    pj.add_argument("--limit", type=float, default=15.0,
+                    help="assumed per-move time limit in seconds (plan R3)")
+    pj.add_argument("--safety", type=float, default=2.0,
+                    help="seconds reserved under the limit (plan \u00a77)")
+    pj.add_argument("--cores", type=int, default=24,
+                    help="cores assumed for the offline full solve")
+    pj.add_argument("--project-to", dest="project_to", type=int, nargs="+",
+                    default=[30, 32],
+                    help="empty counts to project the full-solve cost to "
+                         "(initial 6x6 position has 32 empties)")
+    pj.set_defaults(func=cmd_project)
 
     args = ap.parse_args()
     args.func(args)
