@@ -16,7 +16,7 @@ in `othello_6x6_book_plan.md`; this README is the implementation's-eye view.
 
 ## Status at a glance
 
-The build proceeds in the ordered steps defined in the plan (§10). Steps 1–3 are
+The build proceeds in the ordered steps defined in the plan (§10). Steps 1–4 are
 complete and verified; the rest are pending.
 
 | Step | What | State | Where |
@@ -24,7 +24,7 @@ complete and verified; the rest are pending.
 | 1 | Bitboard core (move-gen, flips, pass, terminal, count) | **done, frozen** | `bitboard6.hpp` |
 | 2 | αβ EXACT/WLD solver + Zobrist TT + move ordering | **done, frozen** | `solver.hpp` |
 | 3 | Measure-first sweep; fix `E_exact`; project full solve | **done** | `run_measure_first.sh` |
-| 4 | pybind11 bindings + Python fallback + import-fallback | pending | — |
+| 4 | pybind11 bindings + Python fallback + import-fallback | **done, frozen** | `bindings.cpp`, `solver_backend.py`, `setup.py` |
 | 5 | Offline book builder + symmetry canonicalization | pending | — |
 | 6 | Validation (reproduce 20–16; self-play) | pending | — |
 | 7 | Multicore + endgame specialization (only if needed) | pending | — |
@@ -32,11 +32,20 @@ complete and verified; the rest are pending.
 "Frozen" means the file is a stable dependency: later code builds *on top of* it
 and never edits it. See [Maintenance](#maintenance--how-to-extend-safely).
 
-Key measured result (step 3, on the target laptop, single-threaded): the
-compiled solver clears **20 empties** within a 15 s per-move budget (2 s safety
-margin), so `E_exact = 20` is the current book frontier. Full-game solve from the
-opening (32 empties) projects to ~8.9×10¹¹ nodes — roughly 3 days single-thread,
-or a few hours across 24 cores under ideal scaling.
+Key measured results (baseline run, single-threaded, 24-core target
+hardware):
+
+| Metric | Value |
+|---|---|
+| C++ solver throughput | ~2.55M nodes/s (median at 20–22 empties) |
+| `E_exact` (max empties solved in ≤13 s) | **20** (worst-case 12.53 s) |
+| 22 empties worst-case | 123M nodes, 47.5 s — exceeds budget |
+| Per-ply node growth | ×**2.40** per empty (R² = 0.997) |
+| Full root solve (32 empties) | 8.86×10¹¹ nodes → **~4 h on 24 cores** |
+| Step-2 regression | 184 positions, 0-value diff vs independent oracle |
+| Step-4 binding | 99 positions, 0-value diff via pybind11 |
+| Step-4 fallback | 98 positions, 0-value diff (pure Python, ≤12 empties) |
+| Step-1 bitboard diff | 58,776 positions, 480,553 checks — all PASS |
 
 ---
 
@@ -205,7 +214,7 @@ per-move limit and safety margin, fits the node-growth curve, and projects the
 full-solve cost. It deliberately has no import-time dependency on any compiled
 extension, so it always runs as a pure oracle.
 
-### `run_solver.sh` (76 lines) and `run_measure_first.sh` (103 lines)
+### `run_solver.sh` (76 lines), `run_measure_first.sh` (103 lines), and `run_bindings.sh` (239 lines)
 
 The reproducible drivers. Both use `set -euo pipefail`, numbered stages, fixed
 seeds, and env-overridable knobs, so any failing stage aborts with a non-zero
@@ -219,6 +228,56 @@ in-process invariants → `diff` (empty == pass) → a measurement sweep.
 (self-tests + a shallow sign-check of the C++ solver against the oracle) →
 measurement sweep with cold-TT repeats → the `project` analysis that prints
 `E_exact` and the full-solve projection.
+
+### `solver_backend.py` — the try-import loader (208 lines, step 4)
+
+The single public import surface for the solver (plan §3.1, §10 step 4).
+Downstream code (the future book builder and `StudentAgent`) imports from here
+and never touches `othello_cpp` directly. On import it tries the compiled C++
+extension first; if that fails (or if `OTHELLO_FORCE_PYTHON=1` is set), it falls
+back to a pure-Python solver wrapping `minimax_agent`'s validated exact search.
+The fallback is **silent, logged once, and never fatal** — importing this module
+always succeeds. Public surface is byte-identical across both backends: `Solver`,
+`gen_moves`, `legal_actions`, `apply_move`, `is_terminal`, `count`, and `BACKEND`
+("cpp" | "python").
+
+### `bindings.cpp` — the pybind11 FFI layer (85 lines, step 4)
+
+The C++-to-Python boundary. It `#include`s the frozen `bitboard6.hpp` and
+`solver.hpp`, wraps `solver::Solver` and the `bb6::` primitives in pybind11
+module bindings, and exposes them as `othello_cpp`. Every mask crosses the
+boundary as an explicit `uint64_t` (no sign/width ambiguity). This file is also
+frozen: it only calls into the headers and never reimplements board logic.
+
+### `setup.py` — build configuration for the compiled extension (60 lines, step 4)
+
+A single `setuptools` + `pybind11.setup_helpers` build description that works
+under both toolchains: **g++ on WSL/Linux** (produces `othello_cpp*.so`) and
+**MSVC on Windows** (produces `othello_cpp*.pyd`). The `build_ext --inplace`
+command drops the compiled module next to the source files.
+
+### `pybind_values.py` — value emitter through the Python surface (54 lines, step 4)
+
+A thin script that reads a corpus of `id me opp` lines and emits
+`<id> VALUE <margin>` through `solver_backend`, mirroring `solver_test --diff`.
+It is backend-agnostic — with the C++ backend it validates the pybind11 binding
+end-to-end; with `OTHELLO_FORCE_PYTHON=1` it validates the pure-Python fallback.
+The output is byte-identical to `differential.py solveoracle`, so the two can be
+`diff`-ed directly.
+
+### `run_bindings.sh` (239 lines, step 4)
+
+The reproducible step-4 driver. Styled after `run_solver.sh`: `set -euo pipefail`,
+numbered stages, fixed seeds. Its bars are:
+
+| Bar | What | Checked by |
+|---|---|---|
+| (a) | Build clean + smoke margins through the binding | stages [0/4]–[1/4] |
+| (b) | Binding values == independent oracle | stage [2/4] diff |
+| (c) | Fallback imports, warns once, surface usable | stage [3/4] |
+| (d) | Fallback values == oracle on cheap subset (≤12 empties) | stage [3/4] diff |
+| (e) | Frozen step-2 regression still green | stage [4/4] `run_solver.sh` re-run |
+| (f) | Determinism (corpus & values reproduce identically) | stage [2/4] re-run check |
 
 ---
 
@@ -240,6 +299,14 @@ over the whole corpus):
 
 ```bash
 ./run_solver.sh
+```
+
+Run the step-4 bindings + fallback verification (compiles the `.so`, validates
+margins through pybind11 against the independent oracle, exercises the
+pure-Python fallback, and re-runs the step-2 regression):
+
+```bash
+./run_bindings.sh
 ```
 
 Run the measure-first analysis (prints the worst-case-time table, `E_exact`, and
@@ -276,10 +343,14 @@ not change any value, and the narrow WLD window must agree in sign with the full
 EXACT search. Together these form the acceptance bars the drivers enforce:
 
 | Bar | Property | Checked by |
-|---|---|---|
+|---|---|---|---|
 | (a) | EXACT margins match the independent oracle | `run_solver.sh` diff |
 | (b) | `value(TT on) == value(TT off)` and `sign(WLD) == sign(EXACT)` | `solver_test --diff` per position |
 | (c) | Hardcoded tiny endgames return hand-verified values | `solver_test --selftest` |
+| (d) | Binding margins (via pybind11) match the independent oracle | `run_bindings.sh` bar (b) |
+| (e) | Pure-Python fallback margins match the oracle (≤12 empties) | `run_bindings.sh` bar (d) |
+| (f) | Fallback import never crashes, logs warning exactly once | `run_bindings.sh` bar (c) |
+| (g) | Determinism: corpus & values reproduce byte-identically | `run_bindings.sh` bar (f) |
 
 A useful sanity anchor for any future validation: 6×6 Othello is strongly solved
 and is a **second-player win, 20–16 (+4 margin)** under perfect play, so the
@@ -289,17 +360,18 @@ initial position has value −4 for the side to move.
 
 ## Maintenance — how to extend safely
 
-The layering is the maintenance contract. `bitboard6.hpp` and `solver.hpp` are
-frozen: new work `#include`s them and calls into `bb6::` / `solver::Solver`, but
-does not edit them. If a change seems to require editing a frozen header, that is
-a signal to wrap it from the outside instead — the headers are differential-
-tested, and re-touching tested code reintroduces risk for no gain.
+The layering is the maintenance contract. `bitboard6.hpp`, `solver.hpp`,
+`bindings.cpp`, `solver_backend.py`, and `setup.py` are frozen: new work
+`#include`s / imports them and calls into their public API, but does not edit
+them. If a change seems to require editing a frozen file, that is a signal to
+wrap it from the outside instead — the frozen files are differential-tested, and
+re-touching tested code reintroduces risk for no gain.
 
 `solver_test.cpp` and `differential.py` may be **extended additively** when a new
 step needs a new mode or subcommand (this is how `--sweep`'s repeat argument and
 the `project` subcommand were added), but the existing regressions must stay
-green. Concretely, after any change, both `run_solver.sh` and
-`run_measure_first.sh` must still pass with the same corpora; that is the
+green. Concretely, after any change, `run_solver.sh`, `run_measure_first.sh`, and
+`run_bindings.sh` must still pass with the same corpora; that is the
 guardrail that catches accidental breakage.
 
 Determinism is part of the contract throughout: the Zobrist seed is fixed, corpus
@@ -315,15 +387,20 @@ exits non-zero on any failure.
 
 ## Roadmap (next steps)
 
-Step 4 adds **pybind11 bindings** so Python can call the frozen solver, plus a
-pure-Python **fallback** (wrapping `minimax_agent`) and a try-import loader, so a
-missing or wrong-platform compiled extension degrades gracefully rather than
-failing. Step 5 is the **offline book builder** with D4 symmetry canonicalization,
-dumping sorted `uint64` key / `uint8` move arrays, and the runtime `StudentAgent`
-that consumes them. Step 6 is **validation** (reproduce the 20–16 result,
-cross-check book entries against fresh live solves, self-play). Step 7 adds
-**multicore and endgame specialization**, but only if the step-3 projection shows
-they are needed.
+Step 4 is complete: **pybind11 bindings** so Python can call the frozen solver, a
+pure-Python **fallback** (wrapping `minimax_agent`), and a try-import loader so a
+missing or wrong-platform compiled extension degrades gracefully. The remaining
+work:
+
+**Step 5** — **Offline book builder** with D4 symmetry canonicalization, dumping
+sorted `uint64` key / `uint8` move arrays, and the runtime `StudentAgent` that
+consumes them.
+
+**Step 6** — **Validation** (reproduce the 20–16 result, cross-check book entries
+against fresh live solves, self-play).
+
+**Step 7** — **Multicore and endgame specialization**, only if the projected full
+solve remains too slow single-threaded.
 
 ---
 

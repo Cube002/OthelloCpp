@@ -1,0 +1,3 @@
+[selftest] all checks passed
+wrote 58775 unique positions to positions.txt
+DIFFERENTIAL TEST: PASS  (58776 positions, 480553 checks)

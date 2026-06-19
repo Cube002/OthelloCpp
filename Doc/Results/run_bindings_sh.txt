@@ -1,0 +1,32 @@
+------------------------------------------------------------
+[0/4] building othello_cpp extension  (setup.py build_ext --inplace)  [bar a]
+      OK — built othello_cpp.cpython-314-x86_64-linux-gnu.so (clean under -Wall -Wextra)
+------------------------------------------------------------
+[1/4] smoke: import + hand-checked margins through the binding  [bar a]
+      OK — backend=cpp; terminal & hand-endgame margins correct through binding
+      NOTE: 6x6 root = 2nd-player win (20-16); not solved live (infeasible by design — see step-3 projection).
+------------------------------------------------------------
+[2/4] C++-via-Python values == independent oracle  [bar b]  (+ determinism [bar f])
+      (a) building solver corpus  (gensolve, seed=0, per-empty=8)
+wrote 99 unique positions to solve_positions.txt
+empties histogram: 0:1 1:21 2:12 3:12 4:11 6:1 8:8 9:8 10:8 11:8 12:8 36:1
+      (b) independent oracle margins  (minimax_agent.py, TT off)
+          wrote 99 oracle value lines
+      (c) binding margins  (pybind_values.py via solver_backend, cpp backend)
+          wrote 99 binding value lines
+      BINDING DIFFERENTIAL: PASS (99 positions, empty diff)  [bar b]
+      DETERMINISM: PASS (corpus & values reproduce identically)  [bar f]
+------------------------------------------------------------
+[3/4] fallback path  OTHELLO_FORCE_PYTHON=1  [bars c,d]
+      OK — BACKEND=python; import did not raise; surface usable  [bar c]
+      OK — fallback warning logged exactly once  [bar c]
+      building cheap subset (empties <= 12) and oracle slice
+      cheap subset: 98 positions
+      FALLBACK DIFFERENTIAL: PASS (98 positions, empty diff)  [bar d]
+------------------------------------------------------------
+[4/4] regressions: frozen steps still green  [bar e]
+      re-running ./run_solver.sh (step-2 differential + selftest + sweep)
+      run_solver.sh: PASS
+      (skipping run_measure_first.sh; set RUN_MEASURE_FIRST=1 to include it)
+------------------------------------------------------------
+ALL STAGES GREEN — step 4 verified (bars a-f).

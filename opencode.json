@@ -1,0 +1,14 @@
+{
+  "$schema": "https://opencode.ai/schema/opencode.json",
+  "name": "OthelloCpp",
+  "version": "0.1.0",
+  "description": "6×6 Othello exact solver and opening-book tournament agent",
+  "init": true,
+  "skills": [
+    {
+      "name": "update-readme",
+      "description": "Update Doc/README.md with the current project status after completing a step",
+      "location": "file:///home/cube/projects/OthelloCpp/.opencode/skills/update-readme/SKILL.md"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+------------------------------------------------------------
+[0/5] compiling solver_test  (g++ -std=c++17 -Wall -Wextra -Wpedantic -O2)
+      OK (0 warnings under -Wall -Wextra -Wpedantic)
+------------------------------------------------------------
+[1/5] hardcoded self-tests  [acceptance bar (c)]
+[selftest] all checks passed
+------------------------------------------------------------
+[2/5] building differential corpus  (gensolve, seed=0, per-empty=25)
+wrote 184 unique positions to solve_positions.txt
+empties histogram: 0:1 1:21 2:12 3:12 4:11 6:1 8:25 9:25 10:25 11:25 12:25 36:1
+------------------------------------------------------------
+[3/5] independent oracle margins  (minimax_agent.py, TT off)
+      wrote 184 oracle value lines
+------------------------------------------------------------
+[4/5] C++ EXACT margins (TT on) + in-process invariants  [bars (a),(b)]
+[invariants] all 184 positions: TT-on==TT-off and sign(WLD)==sign(EXACT)
+      wrote 184 solver value lines
+      diff py_values.txt cpp_values.txt :
+      DIFFERENTIAL TEST: PASS (184 positions, empty diff)
+------------------------------------------------------------
+[5/5] measure-first sweep  (§8: nodes, time, nodes/s, value)
+wrote 8 sweep positions to sweep_positions.txt (targets [10, 12, 14, 16])
+id    empties  exact_nodes    exact_s    exact_nps      wld_nodes     wld_s      margin   WLD
+0     10       2494           0.0007     3666660        30            0.0000     18       WIN
+1     10       3051           0.0009     3316773        140           0.0000     26       WIN
+2     12       25679          0.0060     4247364        384           0.0001     -16      LOSS
+3     12       19277          0.0044     4385599        10185         0.0023     0        DRAW
+4     14       19826          0.0040     4943871        95            0.0000     33       WIN
+5     14       59482          0.0157     3797564        3178          0.0010     -8       LOSS
+6     16       989776         0.3224     3069660        20524         0.0095     16       WIN
+7     16       212913         0.0767     2774325        1898          0.0009     34       WIN
+------------------------------------------------------------
+ALL STAGES GREEN — step 2 verified.
