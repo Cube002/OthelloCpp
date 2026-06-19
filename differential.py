@@ -30,11 +30,13 @@ Two subcommands:
 Then:  diff py_answers.txt cpp_answers.txt    (empty == pass)
 """
 import argparse
+import math
 import random
 import sys
 
 import numpy as np
 from environment import OthelloEnv
+from minimax_agent import MinimaxAgent, WIN_BASE
 
 N = 6
 CELLS = N * N
@@ -188,6 +190,168 @@ def cmd_oracle(args):
             oracle_answers(env, int(me_s), int(opp_s), int(pid_s), out)
 
 
+# ===========================================================================
+# STEP 2 additions: WLD/EXACT solver corpus + value oracle (plan §10 step 2)
+# ===========================================================================
+def empties_of(me, opp):
+    return CELLS - bin(me | opp).count("1")
+
+
+def _collect_playout_positions(rng, n_playouts, want_empties,
+                               near_lo, near_hi, buckets, forced_pass):
+    """Run random self-play; bucket visited positions (mover's frame) by empty
+    count. Also harvest forced-pass and near-terminal positions. want_empties is
+    the inclusive [lo, hi] main band; near_[lo,hi] is the near-terminal band."""
+    env = OthelloEnv(board_size=N)
+    lo, hi = want_empties
+    for _ in range(n_playouts):
+        obs = env.reset()
+        done = False
+        while not done:
+            board_rel = obs["board"]            # relative to current player
+            me, opp = board_to_masks(board_rel, 1)
+            e = empties_of(me, opp)
+            legal = obs["legal_actions"]
+            if lo <= e <= hi:
+                buckets.setdefault(e, set()).add((me, opp))
+            if near_lo <= e <= near_hi:
+                buckets.setdefault(e, set()).add((me, opp))
+            # forced pass: only legal action is PASS, game not over
+            if len(legal) == 1 and legal[0] == PASS:
+                forced_pass.add((me, opp))
+            action = rng.choice(legal)
+            obs, _, done, _ = env.step(action)
+        # terminal position too (a few empties may remain)
+        me, opp = board_to_masks(obs["board"], 1)
+        e = empties_of(me, opp)
+        if e <= near_hi:
+            buckets.setdefault(e, set()).add((me, opp))
+
+
+def cmd_gensolve(args):
+    """Corpus for the solver differential test: positions filtered to the main
+    empty band (default 8-12), plus near-terminal (1-4) and forced-pass cases,
+    plus the crafted edge cases. One 'id me opp' line each, deduplicated."""
+    rng = random.Random(args.seed)
+    buckets = {}
+    forced_pass = set()
+    _collect_playout_positions(
+        rng, args.playouts, (args.lo, args.hi),
+        args.near_lo, args.near_hi, buckets, forced_pass)
+
+    positions = set()
+
+    # main band: sample up to per_empty positions at each empty count so the
+    # oracle (pure Python, ~1 s at 12 empties) stays fast and balanced.
+    for e in range(args.lo, args.hi + 1):
+        pool = sorted(buckets.get(e, set()))
+        rng.shuffle(pool)
+        for p in pool[:args.per_empty]:
+            positions.add(p)
+
+    # near-terminal band: take everything (cheap) up to a cap per empty count.
+    for e in range(args.near_lo, args.near_hi + 1):
+        pool = sorted(buckets.get(e, set()))
+        rng.shuffle(pool)
+        for p in pool[:args.near_cap]:
+            positions.add(p)
+
+    # forced-pass positions (cap a handful).
+    fp = sorted(forced_pass)
+    rng.shuffle(fp)
+    for p in fp[:args.fp_cap]:
+        positions.add(p)
+
+    # crafted edge cases (terminal + initial + the hand endgames).
+    me0 = (1 << (2 * N + 2)) | (1 << (3 * N + 3))
+    opp0 = (1 << (2 * N + 3)) | (1 << (3 * N + 2))
+    positions.add((me0, opp0))                 # initial (32 empties -- skip? no: oracle depth ok but slow)
+    positions.discard((me0, opp0))             # DROP: 32 empties would hang the pure-Python oracle
+    positions.add(((1 << CELLS) - 1, 0))       # full all-me terminal
+    positions.add((0, 0))                      # empty board -> double pass terminal
+    # hand endgame #1: mover sweeps last cell (value +36)
+    me1 = 0
+    for c in range(31):
+        me1 |= (1 << c)
+    opp1 = (1 << 31) | (1 << 32) | (1 << 33) | (1 << 34)
+    positions.add((me1, opp1))
+    # hand endgame #2: mover forced to pass, opp sweeps (value -36)
+    opp2 = 0
+    for c in range(31):
+        opp2 |= (1 << c)
+    me2 = (1 << 31) | (1 << 32) | (1 << 33) | (1 << 34)
+    positions.add((me2, opp2))
+
+    with open(args.out, "w") as f:
+        f.write("# id me opp   (mover's frame; me/opp decimal uint64) -- solver corpus\n")
+        for i, (me, opp) in enumerate(sorted(positions)):
+            f.write(f"{i} {me} {opp}\n")
+    # report the empty-count histogram for sanity
+    hist = {}
+    for (me, opp) in positions:
+        hist[empties_of(me, opp)] = hist.get(empties_of(me, opp), 0) + 1
+    print(f"wrote {len(positions)} unique positions to {args.out}", file=sys.stderr)
+    print("empties histogram: " +
+          " ".join(f"{e}:{hist[e]}" for e in sorted(hist)), file=sys.stderr)
+
+
+def cmd_gensweep(args):
+    """Measure-first sweep positions: a couple of reachable positions at each
+    target empty count (default 10,12,14,16)."""
+    rng = random.Random(args.seed)
+    targets = [int(t) for t in args.empties.split(",")]
+    buckets = {}
+    forced_pass = set()
+    lo, hi = min(targets), max(targets)
+    _collect_playout_positions(rng, args.playouts, (lo, hi), lo, lo,
+                               buckets, forced_pass)
+    chosen = []
+    for e in targets:
+        pool = sorted(buckets.get(e, set()))
+        rng.shuffle(pool)
+        for p in pool[:args.per_empty]:
+            chosen.append((e, p))
+    with open(args.out, "w") as f:
+        f.write("# id me opp   (mover's frame) -- sweep positions\n")
+        for i, (e, (me, opp)) in enumerate(chosen):
+            f.write(f"{i} {me} {opp}\n")
+    print(f"wrote {len(chosen)} sweep positions to {args.out} "
+          f"(targets {targets})", file=sys.stderr)
+
+
+def cmd_solveoracle(args):
+    """Independent-search oracle for the EXACT margin (plan §10 step 2 (a)).
+
+    Uses minimax_agent._negamax with a FULL window and use_tt=False (the agent's
+    depth-keyed cache stores fail-soft bounds without flags, so it is only sound
+    with TT off -- and value is implementation-invariant either way). Depth is
+    2*empties+8: every line terminates in <= 2*empties+1 plies (each placement
+    fills one empty; passes never stack), and surplus depth is free because
+    terminal nodes return before the depth cutoff can fire."""
+    agent = MinimaxAgent(board_size=N, use_tt=False, ordering=True)
+    out = sys.stdout
+    with open(args.infile) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            pid_s, me_s, opp_s = line.split()
+            pid, me, opp = int(pid_s), int(me_s), int(opp_s)
+            depth = 2 * empties_of(me, opp) + 8
+            agent.nodes = 0
+            agent.cutoffs = 0
+            agent.deadline = None
+            agent.tt = {}
+            v = agent._negamax(me, opp, depth, -math.inf, math.inf)
+            if v > 0:
+                margin = int(v - WIN_BASE)
+            elif v < 0:
+                margin = int(v + WIN_BASE)
+            else:
+                margin = 0
+            out.write(f"{pid} VALUE {margin}\n")
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -202,6 +366,32 @@ def main():
     o = sub.add_parser("oracle")
     o.add_argument("--in", dest="infile", default="positions.txt")
     o.set_defaults(func=cmd_oracle)
+
+    # ----- step 2 subcommands -----
+    gs = sub.add_parser("gensolve", help="solver differential corpus (8-12 empties + edge cases)")
+    gs.add_argument("--out", default="solve_positions.txt")
+    gs.add_argument("--playouts", type=int, default=4000)
+    gs.add_argument("--lo", type=int, default=8)
+    gs.add_argument("--hi", type=int, default=12)
+    gs.add_argument("--per-empty", dest="per_empty", type=int, default=35)
+    gs.add_argument("--near-lo", dest="near_lo", type=int, default=1)
+    gs.add_argument("--near-hi", dest="near_hi", type=int, default=4)
+    gs.add_argument("--near-cap", dest="near_cap", type=int, default=10)
+    gs.add_argument("--fp-cap", dest="fp_cap", type=int, default=15)
+    gs.add_argument("--seed", type=int, default=0)
+    gs.set_defaults(func=cmd_gensolve)
+
+    gw = sub.add_parser("gensweep", help="measure-first sweep positions")
+    gw.add_argument("--out", default="sweep_positions.txt")
+    gw.add_argument("--playouts", type=int, default=6000)
+    gw.add_argument("--empties", default="10,12,14,16")
+    gw.add_argument("--per-empty", dest="per_empty", type=int, default=2)
+    gw.add_argument("--seed", type=int, default=0)
+    gw.set_defaults(func=cmd_gensweep)
+
+    so = sub.add_parser("solveoracle", help="independent-search EXACT margin oracle")
+    so.add_argument("--in", dest="infile", default="solve_positions.txt")
+    so.set_defaults(func=cmd_solveoracle)
 
     args = ap.parse_args()
     args.func(args)
