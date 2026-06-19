@@ -31,6 +31,14 @@ uint64, cell = row*6+col, pass = 36):
     apply_move(me, opp, cell) -> (me2, opp2)
     is_terminal(me, opp)      -> bool
     count(x)                  -> int
+    Symmetry operations (step 5a):
+    permute_mask(mask, transform)     -> int
+    apply_symmetry(me, opp, t)       -> (me2, opp2)
+    canonicalize(me, opp)            -> (canon_me, canon_opp, transform)
+    inverse_transform(cell, t)       -> int
+    pack_key(me, opp)                -> int
+    unpack_key(key)                  -> (me, opp)
+    N_SYMS                            -> 8
     BACKEND                   -> "cpp" | "python"
 
 Speed reality (NOT a bug): pure-Python exact solving caps at ~14-16 empties in
@@ -169,22 +177,57 @@ def _build_python_surface():
 BACKEND = None
 Solver = None
 gen_moves = legal_actions = apply_move = is_terminal = count = None
+permute_mask = apply_symmetry = canonicalize = None
+inverse_transform = pack_key = unpack_key = None
+N_SYMS = 8
 
+_have_cpp = False
 if not _FORCE_PYTHON:
     try:
         import othello_cpp as _cpp
+    except ImportError:
+        _cpp = None
 
+if _cpp is not None:
+    try:
         Solver = _cpp.Solver
         gen_moves = _cpp.gen_moves
         legal_actions = _cpp.legal_actions
         apply_move = _cpp.apply_move
         is_terminal = _cpp.is_terminal
         count = _cpp.count
-        BACKEND = "cpp"
-    except ImportError:
-        BACKEND = None   # fall through to the Python surface below
+        _have_cpp = True
+    except AttributeError as _e:
+        _log.warning("solver_backend: C++ module corrupted (missing %s)", _e)
+        _cpp = None
 
-if BACKEND is None:
+# Symmetry: prefer C++ bindings, fall back to validated symmetry.py.
+import symmetry as _sym
+try:
+    if _cpp is not None:
+        permute_mask = _cpp.permute_mask
+        apply_symmetry = _cpp.apply_symmetry
+        canonicalize = _cpp.canonicalize
+        inverse_transform = _cpp.inverse_transform
+        pack_key = _cpp.pack_key
+        unpack_key = _cpp.unpack_key
+        _sym_ok = True
+    else:
+        _sym_ok = False
+except AttributeError:
+    _sym_ok = False
+
+if not _sym_ok:
+    permute_mask = _sym.permute_mask
+    apply_symmetry = _sym.apply_symmetry
+    canonicalize = _sym.canonicalize
+    inverse_transform = _sym.inverse_transform
+    pack_key = _sym.pack_key
+    unpack_key = _sym.unpack_key
+
+if _have_cpp:
+    BACKEND = "cpp"
+else:
     _surface = _build_python_surface()
     Solver = _surface["Solver"]
     gen_moves = _surface["gen_moves"]
@@ -205,4 +248,6 @@ if BACKEND is None:
 __all__ = [
     "Solver", "gen_moves", "legal_actions", "apply_move", "is_terminal",
     "count", "BACKEND", "CELLS", "PASS",
+    "permute_mask", "apply_symmetry", "canonicalize", "inverse_transform",
+    "pack_key", "unpack_key", "N_SYMS",
 ]

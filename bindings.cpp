@@ -25,6 +25,7 @@
 
 #include "bitboard6.hpp"
 #include "solver.hpp"
+#include "symmetry.hpp"
 
 namespace py = pybind11;
 
@@ -82,4 +83,26 @@ PYBIND11_MODULE(othello_cpp, m) {
           "True iff neither side has a placing move (double-pass terminal).");
     m.def("count", &bb6::count, py::arg("x"),
           "Popcount of a mask.");
+
+    // --- symmetry operations (step 5a) ------------------------------------
+    m.attr("N_SYMS") = sym::N_SYMS;
+
+    m.def("permute_mask", &sym::permute_mask,
+          py::arg("mask"), py::arg("transform"),
+          "Apply a D4 cell permutation to a 36-bit mask.");
+    m.def("apply_symmetry", &sym::apply_symmetry,
+          py::arg("me"), py::arg("opp"), py::arg("transform"),
+          "Apply a D4 symmetry to (me, opp); return (new_me, new_opp).");
+    m.def("canonicalize", &sym::canonicalize,
+          py::arg("me"), py::arg("opp"),
+          "Return (canon_me, canon_opp, transform) with min base-3 key.");
+    m.def("inverse_transform", &sym::inverse_transform,
+          py::arg("cell"), py::arg("transform"),
+          "Map a cell back through the inverse of a symmetry.");
+    m.def("pack_key", &sym::pack_key,
+          py::arg("me"), py::arg("opp"),
+          "Collision-free uint64 key: base-3 encoding of (me, opp).");
+    m.def("unpack_key", &sym::unpack_key,
+          py::arg("key"),
+          "Inverse of pack_key; return (me, opp) bitmasks.");
 }

@@ -47,6 +47,7 @@
 #define SOLVER_HPP
 
 #include "bitboard6.hpp"
+#include "symmetry.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -93,6 +94,8 @@ public:
 
     void set_use_tt(bool on) { use_tt_ = on; }
     void set_ordering(bool on) { ordering_ = on; }
+    bool sym_tt_ = true;
+    void set_sym_tt(bool on) { sym_tt_ = on; }
 
     uint64_t nodes = 0;
 
@@ -147,13 +150,17 @@ private:
     int negamax(uint64_t me, uint64_t opp, int alpha, int beta) {
         ++nodes;
 
+        uint64_t canon_me = me, canon_opp = opp;
+        int sym_t = 0;
+        if (sym_tt_) {
+            std::tie(canon_me, canon_opp, sym_t) = sym::canonicalize(me, opp);
+        }
+
         uint64_t moves = bb6::gen_moves(me, opp);
         if (moves == 0) {
             if (bb6::gen_moves(opp, me) == 0) {
-                // double pass -> terminal; margin from side-to-move.
                 return bb6::count(me) - bb6::count(opp);
             }
-            // forced pass: board unchanged, swap sides.
             return -negamax(opp, me, -beta, -alpha);
         }
 
@@ -163,16 +170,18 @@ private:
 
         int tt_move = -1;
         if (use_tt_) {
-            const TTEntry& e = tt_[hash_pos(me, opp) & tt_mask_];
-            if (e.flag != B_NONE && e.me == me && e.opp == opp) {
+            const TTEntry& e = tt_[hash_pos(canon_me, canon_opp) & tt_mask_];
+            if (e.flag != B_NONE && e.me == canon_me && e.opp == canon_opp) {
                 if (e.flag == B_EXACT) return e.value;
-                if (e.flag == B_LOWER && e.value >= beta) return e.value; // true>=value>=beta
-                if (e.flag == B_UPPER && e.value <= alpha) return e.value; // true<=value<=alpha
-                tt_move = e.best_move;  // ordering hint only (no window narrowing)
+                if (e.flag == B_LOWER && e.value >= beta) return e.value;
+                if (e.flag == B_UPPER && e.value <= alpha) return e.value;
+                int tt_move_canon = e.best_move;
+                tt_move = (tt_move_canon >= 0 && sym_tt_)
+                          ? sym::inverse_transform(tt_move_canon, sym_t)
+                          : tt_move_canon;
             }
         }
 
-        // Build & order candidates (apply each move ONCE; reuse the children).
         struct Cand { int mv; uint64_t cme, copp; int key; };
         Cand cand[bb6::CELLS];
         int nc = 0;
@@ -183,11 +192,10 @@ private:
                 m &= m - 1;
                 uint64_t meO, oppO;
                 bb6::apply_move_cell(me, opp, mv, meO, oppO);
-                // child to recurse is (oppO, meO): opponent now to move.
                 int key = 0;
                 if (ordering_) {
                     int opp_mob = bb6::popcount64(bb6::gen_moves(oppO, meO));
-                    key = (is_corner(mv) ? 1000 : 0) - opp_mob; // higher = better
+                    key = (is_corner(mv) ? 1000 : 0) - opp_mob;
                 }
                 cand[nc++] = Cand{ mv, oppO, meO, key };
             }
@@ -196,7 +204,7 @@ private:
             std::sort(cand, cand + nc,
                       [](const Cand& a, const Cand& b) { return a.key > b.key; });
         }
-        if (tt_move >= 0) {  // force TT best-move to the very front
+        if (tt_move >= 0) {
             for (int i = 0; i < nc; ++i) {
                 if (cand[i].mv == tt_move) {
                     Cand t = cand[i];
@@ -212,25 +220,25 @@ private:
             int val = -negamax(cand[i].cme, cand[i].copp, -beta, -alpha);
             if (val > best) { best = val; best_move = cand[i].mv; }
             if (best > alpha) alpha = best;
-            if (alpha >= beta) break;  // fail-soft cutoff
+            if (alpha >= beta) break;
         }
 
         if (use_tt_) {
             Bound f = (best <= alpha0) ? B_UPPER
                     : (best >= beta0)  ? B_LOWER
                                        : B_EXACT;
-            TTEntry& slot = tt_[hash_pos(me, opp) & tt_mask_];
-            // replace-by-depth: keep the more expensive (more-empties) subtree,
-            // but always refresh an entry for the same position.
+            TTEntry& slot = tt_[hash_pos(canon_me, canon_opp) & tt_mask_];
             if (slot.flag == B_NONE ||
-                (slot.me == me && slot.opp == opp) ||
+                (slot.me == canon_me && slot.opp == canon_opp) ||
                 emp >= slot.empties) {
-                slot.me        = me;
-                slot.opp       = opp;
+                slot.me        = canon_me;
+                slot.opp       = canon_opp;
                 slot.value     = static_cast<int16_t>(best);
                 slot.empties   = static_cast<uint8_t>(emp);
                 slot.flag      = static_cast<uint8_t>(f);
-                slot.best_move = static_cast<int8_t>(best_move);
+                slot.best_move = (best_move >= 0 && sym_tt_)
+                                 ? static_cast<int8_t>(sym::PERM[sym_t][best_move])
+                                 : static_cast<int8_t>(best_move);
             }
         }
         return best;

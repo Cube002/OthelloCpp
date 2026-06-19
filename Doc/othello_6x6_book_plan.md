@@ -304,8 +304,9 @@ realistic; a *badly* ordered first cut can inflate nodes 10–100×, which is wh
 3. **Measure-first** sweep (§8); fix `E_exact`; confirm full-solve projection.
 4. **pybind11 bindings** + Python fallback solver; verify import-fallback.
 5. **Book builder** (§5), single-threaded first; **symmetry canonicalization**; dump sorted `uint64`/`uint8` arrays.
-6. **Validation**: reproduce 20–16; cross-check book entries against fresh live solves; self-play vs random/greedy.
-7. Only if §8 says necessary: **multicore** (technique 8) and **endgame specialization** (technique 7).
+6. **Symmetry-aware TT** (technique 5 applied to the solver): canonicalize before TT hashing so all 8 D4 variants hit the same slot. Estimated 4–8× midgame speedup. See `Doc/promts/step6_symmetry_tt.md`.
+7. **Validation**: reproduce 20–16; cross-check book entries against fresh live solves; self-play vs random/greedy.
+8. Only if §8 says necessary: **multicore** (technique 8) and **endgame specialization** (technique 7).
 
 **Defer to v2:** lockless shared TT, NegaScout/PVS, exact-margin tiebreak, GPU, retrograde DB.
 

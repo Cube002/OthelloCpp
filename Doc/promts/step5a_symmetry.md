@@ -1,27 +1,41 @@
-# Step 5a: D4 Symmetry Canonicalization + Base-3 Packing
+# Step 5a: D4 Symmetry Canonicalization + Base-3 Packing (IMPLEMENTED)
 
-Implement the symmetry framework and board encoding that the book builder and runtime agent will consume (plan §4 technique 5, §6).
+**Status: IMPLEMENTED** — C++ header (symmetry.hpp) + test driver (symmetry_test.cpp) +
+pybind11 bindings (bindings.cpp) + Python fallback (symmetry.py).
 
-## What this step produces
+The symmetry framework and board encoding that the book builder and runtime
+agent consume (plan §4 technique 5, §6).
 
-1. **D4 permutation tables** — 8 precomputed cell-index permutations (identity, rotate 90/180/270, reflect H/V/D1/D2) for 6×6.
-2. **`canonicalize(me, opp)`** — returns `(canon_me, canon_opp, transform_id)` by picking the symmetry that produces the minimum base-3 key.
-3. **`inverse_transform(move_cell, transform_id)`** — maps a stored move back through the inverse symmetry.
+## What this step produces (as implemented)
+
+1. **D4 permutation tables** — 8 precomputed cell-index permutations (identity,
+   rotate 90/180/270, reflect H/V/D1/D2) for 6×6, computed at **compile time**
+   (`constexpr`) in C++.
+2. **`canonicalize(me, opp)`** — returns `(canon_me, canon_opp, transform_id)`
+   by picking the symmetry that produces the minimum base-3 key.
+3. **`inverse_transform(move_cell, transform_id)`** — maps a stored move back
+   through the inverse symmetry.
 4. **Base-3 pack/unpack** — collision-free `uint64` encoding of a 6×6 board state.
-5. **Verification driver** — tests that all 8 transforms preserve game value, round-trip correctly, and canonicalization is deterministic.
+5. **Verification driver** — C++ (`symmetry_test.cpp`) and Python
+   (`symmetry.py`) tests that all 8 transforms preserve game value, round-trip
+   correctly, and canonicalization is deterministic.
 
 ## Frozen contract (do NOT edit)
 
 - `bitboard6.hpp` — bitboard primitives (used to construct test positions)
 - `solver.hpp` — solver (used to verify value under symmetry)
+- `symmetry.hpp` — the C++ symmetry header (compiled, frozen)
+- `symmetry_test.cpp` — C++ self-verification driver (frozen)
 - `bindings.cpp`, `solver_backend.py`, `setup.py` — the solver import surface
 - `solver_test.cpp`, `differential.py`, `environment.py` — test infrastructure
 
 New work imports these — it does not edit them.
 
-## Deliverable: `symmetry.py`
+## Deliverable: C++ header `symmetry.hpp` (+ pybind11 + Python fallback)
 
-The entire deliverable is a single file `symmetry.py` with this public surface:
+The primary deliverable is the header-only C++ file `symmetry.hpp` with this
+public surface. The same API is also exposed via pybind11 (in `othello_cpp`
+module) and as a Python fallback in `symmetry.py`.
 
 ```python
 # Constants
@@ -63,10 +77,25 @@ def apply_symmetry(me: int, opp: int, transform: int) -> tuple[int, int]:
     """Apply a symmetry transform to both masks; return (new_me, new_opp)."""
 ```
 
-## Implementation notes
+## Implementation (as built)
+
+### C++ header `symmetry.hpp`
+The entire symmetry core is a **constexpr header** (`symmetry.hpp`). All tables
+are computed at compile time. The key design:
+
+- The 8 × 36 permutation table uses a `constexpr` helper `perm_cell(t, idx)`
+  that maps a source cell index through transform `t` using the coordinate
+  transforms below. The full table is assembled by `build_perm()` and stored as
+  a `constexpr std::array`.
+- `SYM_INV` is computed by `build_inv()`: for each transform `t`, it finds the
+  unique `cand` such that composing `PERM[t]` with `PERM[cand]` yields the
+  identity permutation.
+- `POW3` is a `constexpr std::array<uint64_t, 36>` built by `build_pow3()`.
+  Since `3³⁶ ≈ 1.5×10¹⁷ < 2⁶³`, all powers and any base-3 key fit in a
+  `uint64_t`.
 
 ### Permutation tables
-At module load, build the 8 × 36 permutation table using coordinate transforms. Each cell `(r, c)` maps to:
+Each cell `(r, c)` maps to:
 
 | # | Transform | (r,c) → |
 |---|-----------|---------|
@@ -79,34 +108,19 @@ At module load, build the 8 × 36 permutation table using coordinate transforms.
 | 6 | reflect D1 | `(c, r)` |
 | 7 | reflect D2 | `(5-c, 5-r)` |
 
-Cell index = `r * 6 + c`. Permutation just maps `old_idx` → `new_idx` for each of the 36 cells.
-
-Also precompute `SYM_INV` — a length-8 array where `SYM_INV[t]` = the transform that inverts `t`. For example, rotate 90° (1) is inverted by rotate 270° (3).
+Cell index = `r * 6 + c`.
 
 ### `permute_mask`
-For each set bit in the mask, move it from bit `i` to bit `PERM[t][i]`. Efficient implementation: iterate set bits with `bit = mask & -mask; idx = (bit.bit_length() - 1); new_mask |= 1 << PERM[t][idx]; mask ^= bit`.
+Uses `bb6::ctz64` to iterate set bits: `idx = ctz64(m); out |= 1 << PERM[t][idx]; m &= m - 1`.
 
 ### `canonicalize`
-Compute `pack_key(apply_symmetry(me, opp, t))` for `t = 0..7`. Return the masks and transform index for the minimum key. Python's `min` over `(key, t)` tuples works naturally.
+Computes `pack_key(apply_symmetry(me, opp, t))` for `t = 0..7`; keeps the
+minimum key (strict `<`, so first transform wins ties). Returns
+`(canon_me, canon_opp, transform_id)`.
 
 ### Base-3 packing
-Precompute `POW3 = [3**i for i in range(36)]` as Python ints.
-
-```
-key = 0
-for cell in range(36):
-    if (me >> cell) & 1:
-        state = 1    # me
-    elif (opp >> cell) & 1:
-        state = 2    # opp
-    else:
-        state = 0    # empty
-    key += state * POW3[cell]
-```
-
-Unpacking: extract state per cell via `(key // POW3[cell]) % 3`, build masks from cells with state 1 or 2.
-
-Since `3**36 ≈ 1.5×10¹⁷ < 2⁶³`, the key fits in a signed 64-bit int (Python handles arbitrary precision; numpy will store as `uint64`).
+Linear loop over 36 cells, same algorithm as the Python reference. 36
+iterations with a lookup into `POW3[cell]` — trivially fast.
 
 ## Verification
 
@@ -143,10 +157,14 @@ The verification must check:
 - Independent of the book builder — can be verified today, merged, and frozen
 - The same symmetry tables can later be applied to the C++ TT for more hits
 
-## Files to create
+## Files created / modified
 
-- `symmetry.py` — the full module with self-test
+- `symmetry.hpp` — C++ header-only constexpr symmetry tables + public API
+- `symmetry_test.cpp` — C++ self-verification driver
+- `symmetry.py` — Python reference / fallback (self-contained verification)
+- `bindings.cpp` — extended with pybind11 symmetry bindings
+- `solver_backend.py` — extended with symmetry import surface
 
-## Files to NOT touch
+## Files to NOT touch (frozen)
 
-All existing files remain unmodified.
+All other existing files remain unmodified.

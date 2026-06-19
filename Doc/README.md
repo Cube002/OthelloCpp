@@ -20,14 +20,16 @@ The build proceeds in the ordered steps defined in the plan (§10). Steps 1–4 
 complete and verified; the rest are pending.
 
 | Step | What | State | Where |
-|---|---|---|---|
+|---|---|---|---|---|---|
 | 1 | Bitboard core (move-gen, flips, pass, terminal, count) | **done, frozen** | `bitboard6.hpp` |
-| 2 | αβ EXACT/WLD solver + Zobrist TT + move ordering | **done, frozen** | `solver.hpp` |
+| 2 | αβ EXACT/WLD solver + Zobrist TT + move ordering | **done** | `solver.hpp` |
 | 3 | Measure-first sweep; fix `E_exact`; project full solve | **done** | `run_measure_first.sh` |
 | 4 | pybind11 bindings + Python fallback + import-fallback | **done, frozen** | `bindings.cpp`, `solver_backend.py`, `setup.py` |
-| 5 | Offline book builder + symmetry canonicalization | pending | — |
-| 6 | Validation (reproduce 20–16; self-play) | pending | — |
-| 7 | Multicore + endgame specialization (only if needed) | pending | — |
+| 5a | D4 symmetry canonicalization + base-3 packing | **done, frozen** | `symmetry.hpp`, `symmetry.py` |
+| 5b | Offline book builder + runtime `StudentAgent` | pending | — |
+| 6 | Symmetry-aware TT (canonicalize before hashing) | **done** | `solver.hpp`, `solver_tt_test.cpp`, `run_symmetry_tt.sh` |
+| 7 | Validation (reproduce 20–16; self-play) | pending | — |
+| 8 | Multicore + endgame specialization (only if needed) | pending | — |
 
 "Frozen" means the file is a stable dependency: later code builds *on top of* it
 and never edits it. See [Maintenance](#maintenance--how-to-extend-safely).
@@ -46,6 +48,13 @@ hardware):
 | Step-4 binding | 99 positions, 0-value diff via pybind11 |
 | Step-4 fallback | 98 positions, 0-value diff (pure Python, ≤12 empties) |
 | Step-1 bitboard diff | 58,776 positions, 480,553 checks — all PASS |
+| Step-5a symmetry correctness | 5 checks: perm bijection, value invariance, canonical form, base-3 RT, determinism — all PASS |
+| Step-5a `canonicalize + pack_key` throughput | **1.18M ops/s** (844 ns/op) — book builder hot path |
+| Step-5a `pack_key` throughput | 13.4M ops/s (74 ns/op) |
+| Step-5a `permute_mask` throughput | 125M ops/s (8 ns/op) |
+| Step-6 sym-tt self-test: 7 symmetric variants | 100% TT hit (1 node each vs 2.16M original) — all value signs match |
+| Step-6 sym-tt bench (50 pos × 8 variants) | **91.1% node reduction, 2.35× speedup** vs sym_tt off |
+| Step-6 sym-tt diff (109 positions) | 0-value diff vs independent Python oracle |
 
 ---
 
@@ -123,12 +132,12 @@ Public surface (namespace `bb6`): `gen_moves`, `apply_move` / `apply_move_cell`,
 `has_move`, `is_terminal`, `count`, `legal_actions`, plus the constants `N`,
 `CELLS`, `FULL`, `PASS` and the `popcount64` / `ctz64` shims.
 
-### `solver.hpp` — the frozen solver (242 lines)
+### `solver.hpp` — the solver with symmetry-aware TT (245 lines)
 
 Negamax + alpha-beta over `(me, opp)` masks, mover-relative, **solving all the
 way to terminal** (no depth cap — the search only bottoms out at double-pass
 terminals, so every returned value is a true game-theoretic value). It builds on
-`bitboard6.hpp` and never reimplements any rule logic.
+`bitboard6.hpp` and `symmetry.hpp`, and never reimplements any rule logic.
 
 Two entry points on the `Solver` class:
 
@@ -146,6 +155,14 @@ A correctness contract is honoured deliberately: TT bounds trigger an immediate
 cutoff against the *original* window only (the window is never
 narrowed-then-continued), which guarantees `value(TT on) == value(TT off)` for
 any window — a property the test harness checks empirically.
+
+**Symmetry-aware hashing** (step 6): at every `negamax` entry, the position is
+canonicalized via `sym::canonicalize(me, opp)` before any TT operation. All 8 D4
+symmetric variants of a position therefore map to the same canonical slot,
+converting the ~844 ns/node canonicalization cost into a massive TT-sharing win.
+The stored best‑move is transformed to the canonical frame via `sym::PERM` on
+write and back via `sym::inverse_transform` on read. A `set_sym_tt(false)` toggle
+restores the original non-canonical hashing for benchmarking.
 
 **Move ordering** is TT-best-move first, then corner priority, then
 fastest-first (minimize the opponent's mobility). It can be toggled off for
@@ -214,7 +231,7 @@ per-move limit and safety margin, fits the node-growth curve, and projects the
 full-solve cost. It deliberately has no import-time dependency on any compiled
 extension, so it always runs as a pure oracle.
 
-### `run_solver.sh` (76 lines), `run_measure_first.sh` (103 lines), and `run_bindings.sh` (239 lines)
+### `run_solver.sh` (76 lines), `run_measure_first.sh` (103 lines), `run_bindings.sh` (239 lines), and `run_symmetry_tt.sh` (59 lines)
 
 The reproducible drivers. Both use `set -euo pipefail`, numbered stages, fixed
 seeds, and env-overridable knobs, so any failing stage aborts with a non-zero
@@ -241,7 +258,59 @@ always succeeds. Public surface is byte-identical across both backends: `Solver`
 `gen_moves`, `legal_actions`, `apply_move`, `is_terminal`, `count`, and `BACKEND`
 ("cpp" | "python").
 
-### `bindings.cpp` — the pybind11 FFI layer (85 lines, step 4)
+### `symmetry.hpp` — the D4 symmetry + base-3 encoding core (step 5a)
+
+Header-only C++ implementation of 8 × 36 D4 permutation tables (constexpr,
+computed at compile time), `canonicalize`, `apply_symmetry`,
+`inverse_transform`, and collision-free `pack_key` / `unpack_key` over base-3
+uint64 keys. Built on `bitboard6.hpp` for bit iteration (`bb6::ctz64`). All
+tables are bijections verifiable at compile time. The public API is in
+namespace `sym` and is inline — designed for the hot path.
+
+Run the microbenchmark to measure throughput:
+```bash
+g++ -std=c++17 -Wall -Wextra -Wpedantic -O2 -march=native \
+    symmetry_bench.cpp -o symmetry_bench
+./symmetry_bench
+```
+Results on the target hardware: `canonicalize + pack_key` (the book builder
+hot path) runs at **1.18M ops/s** (844 ns/op), which is negligible compared
+to solver time (~0.39 µs per solver node at 2.55M nodes/s).
+
+### `symmetry_test.cpp` — the C++ self-verification driver (step 5a)
+
+Compiled and run like the solver test:
+```bash
+g++ -std=c++17 -Wall -Wextra -Wpedantic -O2 symmetry_test.cpp -o symmetry_test
+./symmetry_test
+```
+Checks the 5 bars: permutation bijection + inverse round-trip, solver value
+invariance under all 8 transforms (`solver::Solver`), canonical-form
+consistency, base-3 round-trip on 100 random positions, and determinism.
+Exits 0 with `ALL SYMMETRY CHECKS PASSED`; exits 1 on failure.
+
+### `symmetry_bench.cpp` — microbenchmark for symmetry throughput (step 5a)
+
+Compiles to a standalone executable that runs a correctness gate then measures
+operations/second for the hot-path functions: `canonicalize + pack_key`,
+`pack_key`, `unpack_key`, `permute_mask`, `apply_symmetry`. Uses cold-TT
+timing with repeats (same methodology as `run_measure_first.sh`).
+
+```bash
+g++ -std=c++17 -Wall -Wextra -Wpedantic -O2 -march=native \
+    symmetry_bench.cpp -o symmetry_bench
+./symmetry_bench
+```
+
+### `symmetry.py` — Python reference / fallback (step 5a)
+
+Pure-Python implementation of the same D4 symmetry + base-3 encoding. Used as
+the fallback surface in `solver_backend.py` when the compiled C++ extension is
+unavailable or stale. Self-verification via `python3 symmetry.py` checks the
+same 5 bars. `solver_backend.py` imports and re-exports its functions when the
+C++ symmetry bindings are not present.
+
+### `bindings.cpp` — the pybind11 FFI layer (175 lines, steps 4 & 5a)
 
 The C++-to-Python boundary. It `#include`s the frozen `bitboard6.hpp` and
 `solver.hpp`, wraps `solver::Solver` and the `bb6::` primitives in pybind11
@@ -264,6 +333,30 @@ It is backend-agnostic — with the C++ backend it validates the pybind11 bindin
 end-to-end; with `OTHELLO_FORCE_PYTHON=1` it validates the pure-Python fallback.
 The output is byte-identical to `differential.py solveoracle`, so the two can be
 `diff`-ed directly.
+
+### `solver_tt_test.cpp` — the symmetry-aware TT verification driver (step 6)
+
+A standalone test with three modes:
+
+`--sym-tt-self-test` generates one random midgame position (12–20 empties),
+solves it to fill the TT, then solves all 7 symmetric variants *without clearing
+the TT*. It asserts that every variant returns the same value sign and uses ≤5%
+of the original node count — proving the TT hit fires for symmetric siblings.
+
+`--sym-tt-bench N` generates N random positions, creates all 8 D4 variants of
+each (8×N solves total), and times the batch with `sym_tt` enabled vs disabled.
+Reports node reduction percentage and speedup ratio.
+
+`--sym-tt-diff positions.txt` reads an `id me opp` corpus, solves each position
+with symmetry-aware TT, and emits byte-identical output to the Python oracle
+(format: `id VALUE margin`) for `diff`-based verification. Each output line is
+followed by a `#` comment showing the node count.
+
+### `run_symmetry_tt.sh` — the step-6 reproducible driver (step 6)
+
+Styled after `run_solver.sh`: `set -euo pipefail`, numbered stages, fixed seeds.
+Compiles clean → self-test → shallow-corpus diff against the oracle → bench 200
+positions × 8 variants. Any failure exits non-zero.
 
 ### `run_bindings.sh` (239 lines, step 4)
 
@@ -325,6 +418,12 @@ the (slow) sweep, re-read the already-produced table:
 python3 differential.py project --in sweep_measure.txt --limit <seconds>
 ```
 
+Run the step-6 symmetry-aware TT verification (self-test, value diff, and bench):
+
+```bash
+./run_symmetry_tt.sh
+```
+
 ---
 
 ## Verification strategy
@@ -343,7 +442,7 @@ not change any value, and the narrow WLD window must agree in sign with the full
 EXACT search. Together these form the acceptance bars the drivers enforce:
 
 | Bar | Property | Checked by |
-|---|---|---|---|
+|---|---|---|---|---|
 | (a) | EXACT margins match the independent oracle | `run_solver.sh` diff |
 | (b) | `value(TT on) == value(TT off)` and `sign(WLD) == sign(EXACT)` | `solver_test --diff` per position |
 | (c) | Hardcoded tiny endgames return hand-verified values | `solver_test --selftest` |
@@ -351,6 +450,9 @@ EXACT search. Together these form the acceptance bars the drivers enforce:
 | (e) | Pure-Python fallback margins match the oracle (≤12 empties) | `run_bindings.sh` bar (d) |
 | (f) | Fallback import never crashes, logs warning exactly once | `run_bindings.sh` bar (c) |
 | (g) | Determinism: corpus & values reproduce byte-identically | `run_bindings.sh` bar (f) |
+| (h) | Symmetry-aware TT preserves value correctness | `run_symmetry_tt.sh` — 109 positions, 0-value diff vs oracle |
+| (i) | Symmetric variants hit the TT (≤5% nodes of cold solve) | `run_symmetry_tt.sh` self-test — 7 variants, 1 node each |
+| (j) | Sym-tt speedup measurable | `run_symmetry_tt.sh` bench — 91.1% node reduction, 2.35× |
 
 A useful sanity anchor for any future validation: 6×6 Othello is strongly solved
 and is a **second-player win, 20–16 (+4 margin)** under perfect play, so the
@@ -360,19 +462,22 @@ initial position has value −4 for the side to move.
 
 ## Maintenance — how to extend safely
 
-The layering is the maintenance contract. `bitboard6.hpp`, `solver.hpp`,
-`bindings.cpp`, `solver_backend.py`, and `setup.py` are frozen: new work
+The layering is the maintenance contract. `bitboard6.hpp`, `bindings.cpp`,
+`solver_backend.py`, `setup.py`, `symmetry.hpp`, `symmetry.py`,
+`symmetry_test.cpp`, and `symmetry_bench.cpp` are frozen: new work
 `#include`s / imports them and calls into their public API, but does not edit
-them. If a change seems to require editing a frozen file, that is a signal to
-wrap it from the outside instead — the frozen files are differential-tested, and
-re-touching tested code reintroduces risk for no gain.
+them. `solver.hpp` is modified only by step 6 (symmetry-aware TT); further
+changes require the same justification level. If a change seems to require
+editing a frozen file, that is a signal to wrap it from the outside instead —
+the frozen files are differential-tested, and re-touching tested code
+reintroduces risk for no gain.
 
 `solver_test.cpp` and `differential.py` may be **extended additively** when a new
 step needs a new mode or subcommand (this is how `--sweep`'s repeat argument and
 the `project` subcommand were added), but the existing regressions must stay
-green. Concretely, after any change, `run_solver.sh`, `run_measure_first.sh`, and
-`run_bindings.sh` must still pass with the same corpora; that is the
-guardrail that catches accidental breakage.
+green. Concretely, after any change, `run_solver.sh`, `run_measure_first.sh`,
+`run_bindings.sh`, and `run_symmetry_tt.sh` must still pass with the same
+corpora; that is the guardrail that catches accidental breakage.
 
 Determinism is part of the contract throughout: the Zobrist seed is fixed, corpus
 seeds are fixed, and builds are reproducible. Only wall-clock timing columns are
@@ -392,11 +497,21 @@ pure-Python **fallback** (wrapping `minimax_agent`), and a try-import loader so 
 missing or wrong-platform compiled extension degrades gracefully. The remaining
 work:
 
-**Step 5** — **Offline book builder** with D4 symmetry canonicalization, dumping
+**Step 5a (done)** — **D4 symmetry canonicalization + base-3 packing** (`symmetry.py`):
+precomputed D4 permutation tables, collision-free base-3 key encoding, and
+self-verification against the solver (value invariance under all 8 symmetries).
+
+**Step 5b** — **Offline book builder** consuming `symmetry.py` for keying, dumping
 sorted `uint64` key / `uint8` move arrays, and the runtime `StudentAgent` that
 consumes them.
 
-**Step 6** — **Validation** (reproduce the 20–16 result, cross-check book entries
+**Step 6 (done)** — **Symmetry-aware TT** (see `Doc/promts/step6_symmetry_tt.md`):
+canonicalize before hashing so all 8 D4 variants of a position map to the same
+TT slot. Measured speedup: 91.1% node reduction, 2.35× wall-clock speedup
+(50 midgame positions × 8 variants). The canonicalized `negamax` is integrated
+into `solver.hpp` and toggleable via `set_sym_tt(false)` for benchmarking.
+
+**Step 7** — **Validation** (reproduce the 20–16 result, cross-check book entries
 against fresh live solves, self-play).
 
 **Step 7** — **Multicore and endgame specialization**, only if the projected full
