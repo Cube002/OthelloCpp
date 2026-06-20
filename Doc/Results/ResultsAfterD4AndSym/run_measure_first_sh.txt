@@ -1,0 +1,79 @@
+(OthelloCpp) cube@DESKTOP-SMDIA2T:~/projects/OthelloCpp$ ./run_measure_first.sh
+------------------------------------------------------------
+[0/3] compiling solver_test  (g++ -std=c++17 -Wall -Wextra -Wpedantic -O2)
+      OK (0 warnings under -Wall -Wextra -Wpedantic)
+------------------------------------------------------------
+[1/3] correctness gate (before any timing is trusted)
+  (a) hardcoded self-tests
+[selftest] all checks passed
+  (b) shallow sign-check: independent oracle vs C++ WLD  (empties 8,10,12,14)
+wrote 12 sweep positions to sign_positions.txt (targets [8, 10, 12, 14])
+      SIGN-CHECK: PASS (12 positions, sign(oracle)==sign(C++))
+------------------------------------------------------------
+[2/3] measurement sweep  (empties 10,12,14,16,18,20,22, 4/empty, 3 cold-TT repeats)
+wrote 28 sweep positions to sweep_measure_positions.txt (targets [10, 12, 14, 16, 18, 20, 22])
+      (deep empties can take a while per position -- this is the measurement)
+id    empties  exact_nodes    exact_s    exact_nps      wld_nodes     wld_s      margin   WLD
+0     10       4270           0.0079     538246         462           0.0008     14       WIN
+1     10       4973           0.0093     534602         2277          0.0044     -2       LOSS
+2     10       1802           0.0032     558668         48            0.0001     28       WIN
+3     10       2040           0.0038     530838         133           0.0003     14       WIN
+4     12       7757           0.0165     471122         1308          0.0024     6        WIN
+5     12       10989          0.0201     545582         1100          0.0021     -22      LOSS
+6     12       17238          0.0327     527686         538           0.0010     24       WIN
+7     12       7475           0.0135     554746         2504          0.0047     -14      LOSS
+8     14       39293          0.0749     524671         1188          0.0022     18       WIN
+9     14       33684          0.0639     526775         2974          0.0056     -8       LOSS
+10    14       31542          0.0588     536187         110           0.0002     22       WIN
+11    14       101259         0.1890     535874         999           0.0016     28       WIN
+12    16       711731         1.0804     658753         17096         0.0173     -30      LOSS
+13    16       683308         0.9977     684896         23535         0.0238     -22      LOSS
+14    16       585475         0.9873     593013         19104         0.0370     16       WIN
+15    16       205514         0.3803     540352         272           0.0005     33       WIN
+16    18       3302783        4.8373     682769         1280          0.0013     34       WIN
+17    18       3959856        5.6457     701397         18207         0.0199     -34      LOSS
+18    18       613038         0.7552     811714         148585        0.1886     -2       LOSS
+19    18       3035279        4.0742     745004         28543         0.0356     26       WIN
+20    20       31828980       47.4258    671132         417163        0.6347     -20      LOSS
+21    20       8406366        14.6425    574109         241543        0.4588     32       WIN
+22    20       7076588        12.3761    571797         1481373       2.8072     0        DRAW
+23    20       18849644       31.1084    605934         721726        1.0360     4        WIN
+24    22       50104949       83.9434    596890         1057763       1.5237     -22      LOSS
+25    22       123335258      187.0027   659537         29950085      37.7499    -4       LOSS
+26    22       32026199       40.6793    787286         82986         0.0886     28       WIN
+27    22       86194545       143.3901   601119         33395427      59.0356    -2       LOSS
+------------------------------------------------------------
+[3/3] analysis: worst-case-time table, E_exact, full-solve projection
+================================================================
+MEASURE-FIRST ANALYSIS  (plan §8, §10.3)
+  per-move limit assumed : 15 s   (safety margin 2 s  ->  effective budget 13 s)
+  cores for full solve   : 24
+================================================================
+
+[A] worst-case EXACT solve cost per empty count
+  empties samples   worst_nodes  worst_time_s   med_nodes/s  <= budget?
+       10       4         4,973        0.0093       536,424         YES
+       12       4        17,238        0.0327       536,634         YES
+       14       4       101,259        0.1890       531,324         YES
+       16       4       711,731        1.0804       625,883         YES
+       18       4     3,959,856        5.6457       723,200         YES
+       20       4    31,828,980       47.4258       590,022          no
+       22       4   123,335,258      187.0027       630,328          no
+
+[B] E_exact  (deepest empties cleared within the effective budget)
+  E_exact = 18   (worst-case 18 empties cleared in <= 13 s; 19 empties does not).
+  -> book covers all my-turn positions with empties > 18 (plan §3).
+  NOTE: a different confirmed limit needs NO re-run -- read E_exact
+        off table [A] as the largest empties with worst_time_s
+        <= (new_limit - safety).
+
+[C] full-solve projection  (fit log(worst_nodes) ~ k*empties + b)
+  per-ply node growth   : x2.40 per empty   (fit R^2 = 0.9969)
+  deep throughput used  : 603,526 nodes/s (median over deepest 2 levels)
+  empties=30: ~1.52e+11 nodes  ->  single-thread ~2.9 d  |  24-core ~2.9 h
+  empties=32: ~8.76e+11 nodes  ->  single-thread ~16.8 d  |  24-core ~16.8 h
+  decision hints (plan §8.4): single-thread > ~6 h -> enable multicore (technique 8);
+  still over budget -> improve midgame move ordering, then lower the E_exact target.
+  CAVEAT: ideal core scaling assumed; real speedup < #cores. Margins ignore symmetry (technique 5), which only helps.
+------------------------------------------------------------
+MEASURE-FIRST COMPLETE — see table [A] for E_exact at any per-move limit.

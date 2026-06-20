@@ -16,8 +16,8 @@ in `othello_6x6_book_plan.md`; this README is the implementation's-eye view.
 
 ## Status at a glance
 
-The build proceeds in the ordered steps defined in the plan (§10). Steps 1–4 are
-complete and verified; the rest are pending.
+The build proceeds in the ordered steps defined in the plan (§10). Steps 1–7 are
+complete and verified; step 8 is pending.
 
 | Step | What | State | Where |
 |---|---|---|---|---|---|
@@ -28,7 +28,7 @@ complete and verified; the rest are pending.
 | 5a | D4 symmetry canonicalization + base-3 packing | **done, frozen** | `symmetry.hpp`, `symmetry.py` |
 | 5b | Offline book builder + runtime `StudentAgent` | **done** | `book_builder.py`, `student_agent.py`, `run_build_book.sh` |
 | 6 | Symmetry-aware TT (canonicalize before hashing) | **done** | `solver.hpp`, `solver_tt_test.cpp`, `run_symmetry_tt.sh` |
-| 7 | Validation (reproduce 20–16; self-play) | pending | — |
+| 7 | Validation (reproduce 20–16; Feinstein line) | **done** | `gen_feinstein_corpus.py`, `run_feinstein_check.sh` |
 | 8 | Multicore + endgame specialization (only if needed) | pending | — |
 
 "Frozen" means the file is a stable dependency: later code builds *on top of* it
@@ -55,6 +55,9 @@ hardware):
 | Step-6 sym-tt self-test: 7 symmetric variants | 100% TT hit (1 node each vs 2.16M original) — all value signs match |
 | Step-6 sym-tt bench (50 pos × 8 variants) | **91.1% node reduction, 2.35× speedup** vs sym_tt off |
 | Step-6 sym-tt diff (109 positions) | 0-value diff vs independent Python oracle |
+| Step-7 Feinstein corpus replay | 33 plies, final Black 16 – White 20 — PASS |
+| Step-7 exact diff (shallow, ≤20 empties) | 21 positions, 0-value diff, all invariants PASS |
+| Step-7 WLD sign check (deep, 21–22 empties) | 2 positions: 22e Black → LOSS, 21e White → WIN — PASS |
 
 ---
 
@@ -540,10 +543,8 @@ exits non-zero on any failure.
 
 ## Roadmap (next steps)
 
-Step 4 is complete: **pybind11 bindings** so Python can call the frozen solver, a
-pure-Python **fallback** (wrapping `minimax_agent`), and a try-import loader so a
-missing or wrong-platform compiled extension degrades gracefully. The remaining
-work:
+Steps 1–7 are complete; the only remaining work is step 8 (contingent on
+measure-first projections):
 
 **Step 5a (done)** — **D4 symmetry canonicalization + base-3 packing** (`symmetry.py`):
 precomputed D4 permutation tables, collision-free base-3 key encoding, and
@@ -560,10 +561,13 @@ TT slot. Measured speedup: 91.1% node reduction, 2.35× wall-clock speedup
 (50 midgame positions × 8 variants). The canonicalized `negamax` is integrated
 into `solver.hpp` and toggleable via `set_sym_tt(false)` for benchmarking.
 
-**Step 7** — **Validation** (reproduce the 20–16 result, cross-check book entries
-against fresh live solves, self-play).
+**Step 7 (done)** — **Validation** — Feinstein perfect-play line reproduced
+move-by-move through `OthelloEnv`; solver verified against the 33-ply corpus:
+21 shallow positions (≤20 empties) pass exact-solve diff + cross-mode invariants,
+2 deep-feasible positions (21–22 empties) pass WLD sign check. See
+`gen_feinstein_corpus.py` and `run_feinstein_check.sh`.
 
-**Step 7** — **Multicore and endgame specialization**, only if the projected full
+**Step 8** — **Multicore and endgame specialization**, only if the projected full
 solve remains too slow single-threaded.
 
 ---
