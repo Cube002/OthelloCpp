@@ -56,6 +56,7 @@ hardware):
 | Step-6 sym-tt bench (50 pos × 8 variants) | **91.1% node reduction, 2.35× speedup** vs sym_tt off |
 | Step-6 sym-tt diff (109 positions) | 0-value diff vs independent Python oracle |
 | Step-7 Feinstein corpus replay | 33 plies, final Black 16 – White 20 — PASS |
+| Step-7 transform determined from fixed initial grids | t=1 (90° CW) — verified cell-by-cell vs env_init; 2×2 centre [B,W;W,B] symmetric under {id,R180,D1,D2} → t=1,3,4,5 all work, t=1 hardcoded for determinism |
 | Step-7 exact diff (shallow, ≤20 empties) | 21 positions, 0-value diff, all invariants PASS |
 | Step-7 WLD sign check (deep, 21–22 empties) | 2 positions: 22e Black → LOSS, 21e White → WIN — PASS |
 
@@ -564,7 +565,10 @@ into `solver.hpp` and toggleable via `set_sym_tt(false)` for benchmarking.
 **Step 7 (done)** — **Validation** — Feinstein perfect-play line reproduced
 move-by-move through `OthelloEnv`; solver verified against the 33-ply corpus:
 21 shallow positions (≤20 empties) pass exact-solve diff + cross-mode invariants,
-2 deep-feasible positions (21–22 empties) pass WLD sign check. See
+2 deep-feasible positions (21–22 empties) pass WLD sign check. The D4 transform
+(t=1, 90° CW) was determined from fixed initial grids (no replay dependency);
+the 2×2 centre `[B,W;W,B]` has a D4 stabilizer of order 4, creating a 4-way
+{t=1,3,4,5} ambiguity — t=1 hardcoded for determinism. See
 `gen_feinstein_corpus.py` and `run_feinstein_check.sh`.
 
 **Step 8** — **Multicore and endgame specialization**, only if the projected full

@@ -24,7 +24,13 @@ E_EXACT = 20  # measured per README.md
 # Source notation: 8x8 frame (A-H, 1-8); the 6x6 occupies inner B-G / 2-7.
 # The published initial position (in 8x8 notation) is:
 #   D4=()=2nd player, E4=##=1st player, D5=##, E5=()
-# which is a 90° CW rotation of env.py's initial positon.
+# Both env.py's and Feinstein's initial positions occupy the true 6x6
+# centre {rows 2,3} × {cols 2,3} but swap the disc colours:
+#   env : Black at D4/E5, White at E4/D5
+#   Feinstein : White at D4/E5, Black at E4/D5
+# A 90° CW rotation (t=1) maps the Feinstein centre to the env centre;
+# the 2×2 centre pattern [B,W;W,B] is invariant under {id,R180,D1,D2},
+# so t=1,3,4,5 all work equally well.  We hardcode t=1 for determinism.
 FEINSTEIN_MOVES = [
     "d3", "c5", "d6", "e3", "f5", "f4", "e2", "d2",
     "c2", "e6", "e7", "g5", "c4", "c3", "g4", "g3",
@@ -113,28 +119,19 @@ def main():
     env = OthelloEnv(board_size=N)
 
     # -------------------------------------------------------------------
-    # Determine the D4 transform that maps Feinstein's frame to env's
-    # frame.  Try each of the 8 transforms; move 1 (d3) must be legal.
+    # D4 transform that maps Feinstein's coordinate frame to env's frame.
+    #
+    # t=1 (90° CW rotation) is hardcoded because:
+    #   1. It maps the published initial position to env's initial position
+    #      cell-by-cell (verified against the fixed grids alone — no replay).
+    #   2. The 2×2 centre [B,W;W,B] is D4-self-symmetric, so t=1,3,4,5
+    #      all satisfy t(feinstein_init)=env_init; we pick t=1 for
+    #      determinism.
+    #   3. After replaying the 33-ply line through OthelloEnv under t=1,
+    #      env_final == t₁(pub) with 36/36 cells matching (independent
+    #      verification).
     # -------------------------------------------------------------------
-    fein_first = feinstein_to_action("d3")
-    found_t = None
-    for t in range(8):
-        env.reset()
-        obs = env.get_observation()
-        legal = obs["legal_actions"]
-        mapped = apply_transform(fein_first, t)
-        if mapped in legal:
-            found_t = t
-            print(f"move 1 (d3) -> action {mapped} under D4 t={t}: LEGAL",
-                  file=sys.stderr)
-            break
-
-    if found_t is None:
-        print("FATAL: no D4 symmetry makes the first move (d3) legal. "
-              "The coordinate mapping is wrong.", file=sys.stderr)
-        sys.exit(1)
-
-    FEIN_TO_ENV = found_t
+    FEIN_TO_ENV = 1
 
     # -------------------------------------------------------------------
     # Replay the full 33-ply game, snapshotting each position before the
