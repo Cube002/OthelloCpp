@@ -25,7 +25,7 @@ cd "$(dirname "$0")"
 
 CXX="${CXX:-g++}"
 CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -O2"
-PY="${PYTHON:-python3}"
+if [ -x .venv/bin/python ]; then PY="${PYTHON:-.venv/bin/python}"; else PY="${PYTHON:-python3}"; fi
 
 # Deterministic knobs (override via env if desired).
 PER_EMPTY="${PER_EMPTY:-25}"   # corpus positions per empties-bucket in the main band

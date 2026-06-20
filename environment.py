@@ -1,3 +1,13 @@
+"""Array-based Othello rules engine used as the independent oracle.
+
+``OthelloEnv`` is the competition-style reference environment.  It uses an
+array board (not bitboards) and is deliberately independent from the C++
+bitboard core so that a bug in one cannot mask a bug in the other during
+differential testing.
+
+The observation format matches the competition interface exactly.
+"""
+
 import numpy as np
 
 

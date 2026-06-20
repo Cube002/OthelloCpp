@@ -26,7 +26,7 @@ complete and verified; the rest are pending.
 | 3 | Measure-first sweep; fix `E_exact`; project full solve | **done** | `run_measure_first.sh` |
 | 4 | pybind11 bindings + Python fallback + import-fallback | **done, frozen** | `bindings.cpp`, `solver_backend.py`, `setup.py` |
 | 5a | D4 symmetry canonicalization + base-3 packing | **done, frozen** | `symmetry.hpp`, `symmetry.py` |
-| 5b | Offline book builder + runtime `StudentAgent` | pending | — |
+| 5b | Offline book builder + runtime `StudentAgent` | **done** | `book_builder.py`, `student_agent.py`, `run_build_book.sh` |
 | 6 | Symmetry-aware TT (canonicalize before hashing) | **done** | `solver.hpp`, `solver_tt_test.cpp`, `run_symmetry_tt.sh` |
 | 7 | Validation (reproduce 20–16; self-play) | pending | — |
 | 8 | Multicore + endgame specialization (only if needed) | pending | — |
@@ -310,6 +310,52 @@ unavailable or stale. Self-verification via `python3 symmetry.py` checks the
 same 5 bars. `solver_backend.py` imports and re-exports its functions when the
 C++ symmetry bindings are not present.
 
+### `book_builder.py` — offline opening-book builder (331 lines, step 5b)
+
+Two-pass DFS with transposition table, negamax, and ``solve_wld`` at
+the ``E_exact = 20`` frontier.  Each pass traverses every reachable position
+from the initial board; the first pass stores entries for Player 1's turns,
+the second for Player 2's turns.  Positions are canonicalised via D4
+symmetry and packed into uint64 keys.  Output is a sorted, deduplicated
+``.npz`` file with ``keys`` (uint64) and ``moves`` (uint8) arrays.
+
+The transposition table ``_tt`` maps ``(me, opp, agent_turn) → (value, action)``,
+preventing the exponential path explosion that would otherwise occur when
+the same position is reached through different move sequences.
+
+Progress is printed every 10 seconds during DFS traversal and every 2 000
+``solve_wld`` calls during the solve phase.
+
+```bash
+.venv/bin/python book_builder.py opening_book.npz   # takes ~1-3 days
+```
+
+### `student_agent.py` — tournament agent with book + live solve + heuristic (130 lines, step 5b)
+
+Conforms to the competition ``StudentAgent`` interface.  Three-tier action
+selection:
+
+1. **Book lookup** — ``np.searchsorted`` on the sorted key array (O(log n)).
+2. **Live solve** — for positions with ≤ 20 empties, tries every legal move
+   and picks the best via ``-solve_wld(child)``.
+3. **Heuristic fallback** — corner/edge/flip-count score.
+
+The agent uses ``inverse_transform(stored_move, sym_t)`` to map the
+canonical-frame stored move back to the current board's symmetry frame.
+
+### `run_build_book.sh` — reproducible driver for step 5b (181 lines)
+
+Five stages, styled after ``run_solver.sh``:
+
+| Stage | What |
+|---|---|
+| 0 | Compile check (``solver_tt_test`` still builds clean) |
+| 1 | Build the opening book (calls ``book_builder.py``) |
+| 2 | Verify the initial position has a book entry (20-16 second-player win) |
+| 3 | Spot-check 100 random entries against the live solver |
+| 4 | Self-play: ``StudentAgent`` vs random, 10 games, agent never loses |
+| 5 | Baseline regressions (``run_solver.sh`` still passes) |
+
 ### `bindings.cpp` — the pybind11 FFI layer (175 lines, steps 4 & 5a)
 
 The C++-to-Python boundary. It `#include`s the frozen `bitboard6.hpp` and
@@ -377,8 +423,8 @@ numbered stages, fixed seeds. Its bars are:
 ## Build & run
 
 Everything is header-only C++ plus standard Python (`numpy` is the only
-third-party dependency, used by the oracle and the analysis). Work inside the
-`OthelloCpp` conda environment under WSL2.
+third-party dependency, used by the oracle and the analysis). The project uses
+**uv** for package management with a `.venv` virtual environment under WSL2.
 
 Compile and self-test the solver directly:
 
@@ -453,6 +499,8 @@ EXACT search. Together these form the acceptance bars the drivers enforce:
 | (h) | Symmetry-aware TT preserves value correctness | `run_symmetry_tt.sh` — 109 positions, 0-value diff vs oracle |
 | (i) | Symmetric variants hit the TT (≤5% nodes of cold solve) | `run_symmetry_tt.sh` self-test — 7 variants, 1 node each |
 | (j) | Sym-tt speedup measurable | `run_symmetry_tt.sh` bench — 91.1% node reduction, 2.35× |
+| (k) | Book builder DFS + TT correctly enumerates all positions | `book_builder.py` progress logs; spot-check against live solver |
+| (l) | StudentAgent falls back gracefully when book missing | No crash with ``checkpoint_path=None`` |
 
 A useful sanity anchor for any future validation: 6×6 Othello is strongly solved
 and is a **second-player win, 20–16 (+4 margin)** under perfect play, so the
@@ -501,9 +549,10 @@ work:
 precomputed D4 permutation tables, collision-free base-3 key encoding, and
 self-verification against the solver (value invariance under all 8 symmetries).
 
-**Step 5b** — **Offline book builder** consuming `symmetry.py` for keying, dumping
-sorted `uint64` key / `uint8` move arrays, and the runtime `StudentAgent` that
-consumes them.
+**Step 5b (done)** — **Offline book builder** (`book_builder.py`) consuming
+`symmetry.py` for keying, dumping sorted `uint64` key / `uint8` move arrays,
+and the runtime `StudentAgent` (`student_agent.py`) that consumes them.
+The reproducible driver is `run_build_book.sh`.
 
 **Step 6 (done)** — **Symmetry-aware TT** (see `Doc/promts/step6_symmetry_tt.md`):
 canonicalize before hashing so all 8 D4 variants of a position map to the same

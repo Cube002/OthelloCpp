@@ -24,9 +24,9 @@
 # --- building the native Windows .pyd (documented here so the build-both -----
 #     strategy of plan §3.1 is recorded even though a WSL session only makes the
 #     .so). On a Developer Command Prompt for VS, in the project dir:
-#         conda activate OthelloCpp
-#         pip install pybind11
-#         python setup.py build_ext --inplace
+#         cd OthelloCpp
+#         .venv\Scripts\pip install pybind11
+#         .venv\Scripts\python setup.py build_ext --inplace
 #     setup.py already selects MSVC flags (/O2 /W3) on win32 and emits
 #         othello_cpp.cp<ver>-win_amd64.pyd
 #     solver_backend.py loads whichever of {.so, .pyd} the interpreter finds and
@@ -36,7 +36,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-PY="${PYTHON:-python3}"
+# Default to .venv if present, else system python3.
+if [ -x .venv/bin/python ]; then
+    PY="${PYTHON:-.venv/bin/python}"
+else
+    PY="${PYTHON:-python3}"
+fi
 
 # Deterministic knobs (override via env if desired). PER_EMPTY is lighter than
 # run_solver.sh's 25: step 4 runs THREE pure-Python search passes (oracle,
@@ -55,7 +60,7 @@ hr
 echo "[0/4] building othello_cpp extension  (setup.py build_ext --inplace)  [bar a]"
 $PY -c "import pybind11" 2>/dev/null || {
     echo "      ERROR: pybind11 not importable in '$PY'." >&2
-    echo "      In the OthelloCpp conda env run:  pip install pybind11" >&2
+    echo "      Install it with:  uv pip install pybind11  (or set PYTHON to the venv python)" >&2
     exit 1
 }
 rm -f othello_cpp*.so othello_cpp*.pyd

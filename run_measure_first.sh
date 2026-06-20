@@ -38,7 +38,7 @@ cd "$(dirname "$0")"
 
 CXX="${CXX:-g++}"
 CXXFLAGS="-std=c++17 -Wall -Wextra -Wpedantic -O2"
-PY="${PYTHON:-python3}"
+if [ -x .venv/bin/python ]; then PY="${PYTHON:-.venv/bin/python}"; else PY="${PYTHON:-python3}"; fi
 
 # --- measurement band (deeper; brackets the E_exact crossover) -------------
 SWEEP_EMPTIES="${SWEEP_EMPTIES:-10,12,14,16,18,20,22}"

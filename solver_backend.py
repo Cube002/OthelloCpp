@@ -182,6 +182,7 @@ inverse_transform = pack_key = unpack_key = None
 N_SYMS = 8
 
 _have_cpp = False
+_cpp = None
 if not _FORCE_PYTHON:
     try:
         import othello_cpp as _cpp
