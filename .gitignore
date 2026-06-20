@@ -1,36 +1,29 @@
-# --- Python ---
+# Python
 __pycache__/
 *.py[cod]
-.venv/
-venv/
-ENV/
-.env
-.pytest_cache/
-.mypy_cache/
 
-# --- C++ / Build Artifacts ---
-*.exe
-*.o
-*.obj
-*.out
-*.a
-*.so
+# Build artifacts
 build/
-bin/
-lib/
+dist/
 
-# --- Windows System Files ---
-# This ignores those annoying ":Zone.Identifier" files seen in your screenshot
-*:Zone.Identifier
-Thumbs.db
-desktop.ini
-$RECYCLE.BIN/
+# Python extension modules
+*.so
+*.pyd
+*.dll
 
-# --- OS Specific ---
+# Executables
+*.exe
+*.out
+
+# VS Code
+.vscode/
+
+# OS files
 .DS_Store
-*.swp
+Thumbs.db
 
-# --- Miscellaneous ---
-# If you want to keep your "answers" files in the repo, 
-# do NOT add them here. If you want them private, uncomment the next line:
-# *_answers.txt
+# Windows alternate data streams
+*:Zone.Identifier
+
+# Logs
+*.log
